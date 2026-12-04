@@ -2,6 +2,11 @@ name: Update TODO README
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - dev
+    paths:
+      - .github/workflows/update-todo-readme.yml
 
 permissions:
   contents: write
