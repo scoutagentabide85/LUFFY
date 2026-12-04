@@ -1,0 +1,144 @@
+name: Update TODO README
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update-readme:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout dev
+        uses: actions/checkout@v4
+        with:
+          ref: dev
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Update README TODO list
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import re
+          import subprocess
+          import pathlib
+
+          readme = pathlib.Path("README.md")
+          text = readme.read_text()
+          lines = text.splitlines(keepends=True)
+
+          heading = "### 📝 Complete TODO List"
+          start = next(i for i, line in enumerate(lines) if line.strip() == heading)
+          end = next(i for i in range(start + 1, len(lines)) if lines[i].startswith("## "))
+
+          item_re = re.compile(r"^- \[ \] \*\*(?P<path>[^:]+):(?P<line>\d+)\*\* - (?P<text>.*)$")
+          todo_re = re.compile(r"^\s*#\s*TODO\s*(?:\((?P<author>[^)]*)\))?\s*:?\s*(?P<text>.*?)\s*$")
+
+          def norm(value):
+              return re.sub(r"\s+", " ", value.strip())
+
+          subprocess.run(["git", "fetch", "origin", "main", "--depth=1"], check=False)
+          changed = [
+              path
+              for path in subprocess.check_output(
+                  ["git", "diff", "--name-only", "origin/main...HEAD"], text=True
+              ).splitlines()
+              if path.endswith(".py") and pathlib.Path(path).exists()
+          ]
+          print("Changed Python files:", changed)
+
+          def parse_todos(path):
+              todos = []
+              for line_number, line in enumerate(pathlib.Path(path).read_text().splitlines(), 1):
+                  match = todo_re.match(line)
+                  if not match:
+                      continue
+                  author = match.group("author")
+                  todo_text = match.group("text").strip()
+                  display = f"({author}) {todo_text}" if author else todo_text
+                  todos.append({
+                      "line": line_number,
+                      "text": display,
+                      "norm": norm(display),
+                  })
+              return todos
+
+          todos_by_path = {path: parse_todos(path) for path in changed}
+
+          items = []
+          item_indices = []
+          for index in range(start + 1, end):
+              match = item_re.match(lines[index].rstrip("\n"))
+              if match:
+                  item_indices.append(index)
+                  items.append({
+                      "path": match.group("path"),
+                      "line": int(match.group("line")),
+                      "text": match.group("text"),
+                      "norm": norm(match.group("text")),
+                  })
+
+          used = {path: set() for path in changed}
+          updated = []
+          removed = []
+          added = []
+          new_items = []
+
+          for item in items:
+              path = item["path"]
+              if path in todos_by_path:
+                  match = None
+                  for todo_index, todo in enumerate(todos_by_path[path]):
+                      if todo_index not in used[path] and todo["norm"] == item["norm"]:
+                          match = (todo_index, todo)
+                          break
+                  if match:
+                      todo_index, todo = match
+                      used[path].add(todo_index)
+                      if item["line"] != todo["line"]:
+                          updated.append((path, item["line"], todo["line"]))
+                      item["line"] = todo["line"]
+                      new_items.append(item)
+                  else:
+                      removed.append((path, item["line"], item["text"]))
+              else:
+                  new_items.append(item)
+
+          for path, todos in todos_by_path.items():
+              for todo_index, todo in enumerate(todos):
+                  if todo_index not in used[path]:
+                      added.append((path, todo["line"], todo["text"]))
+                      new_items.append({
+                          "path": path,
+                          "line": todo["line"],
+                          "text": todo["text"],
+                          "norm": todo["norm"],
+                      })
+
+          new_items.sort(key=lambda item: (item["path"], item["line"]))
+          block = [
+              f"- [ ] **{item['path']}:{item['line']}** - {item['text']}\n"
+              for item in new_items
+          ]
+          readme.write_text("".join(lines[:item_indices[0]] + block + lines[item_indices[-1] + 1:]))
+
+          print("Removed:", len(removed), removed)
+          print("Updated:", len(updated), updated)
+          print("Added:", len(added), added)
+          print("Total items:", len(new_items))
+        PY
+
+      - name: Commit and push README update
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add README.md
+          if git diff --cached --quiet; then
+            echo "No README changes to commit."
+          else
+            git commit -m "docs: update TODO list for dev implementation"
+            git push origin HEAD:dev
+          fi
